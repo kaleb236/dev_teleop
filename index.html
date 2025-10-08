@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>ROS2 WebRTC Teleop</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+      margin-top: 30px;
+    }
+
+    #joystick-container {
+      position: relative;
+      width: 200px;
+      height: 200px;
+      margin: 20px auto;
+      background: #ddd;
+      border-radius: 50%;
+      touch-action: none;
+    }
+
+    #joystick {
+      position: absolute;
+      width: 80px;
+      height: 80px;
+      background: #666;
+      border-radius: 50%;
+      top: 60px;
+      left: 60px;
+      touch-action: none;
+      cursor: pointer;
+    }
+
+    #remoteVideo {
+      width: 640px;
+      max-width: 95%;
+      border: 2px solid #333;
+      border-radius: 10px;
+      margin-bottom: 20px;
+    }
+  </style>
+</head>
+<body>
+  <h2>ROS2 WebRTC Teleop</h2>
+
+  <!-- Kamera -->
+  <video id="remoteVideo" autoplay playsinline controls></video>
+
+  <!-- Joystick -->
+  <div id="joystick-container">
+    <div id="joystick"></div>
+  </div>
+  <p>Use joystick or arrow keys</p>
+
+  <script>
+    // WebRTC Setup
+    let pc = new RTCPeerConnection();
+    let channel = pc.createDataChannel("cmd_vel");
+
+    channel.onopen = () => console.log("DataChannel open ✅");
+    channel.onclose = () => console.log("DataChannel closed ❌");
+
+    function sendCmdVel(linX, angZ) {
+      let twist = {
+        linear: { x: linX, y: 0, z: 0 },
+        angular: { x: 0, y: 0, z: angZ },
+      };
+      if (channel.readyState === "open") {
+        channel.send(JSON.stringify(twist));
+      }
+    }
+
+    // Arrow keys as fallback
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowUp") sendCmdVel(0.2, 0);
+      if (e.key === "ArrowDown") sendCmdVel(-0.2, 0);
+      if (e.key === "ArrowLeft") sendCmdVel(0, 0.4);
+      if (e.key === "ArrowRight") sendCmdVel(0, -0.4);
+    });
+
+    // Video için recvonly transceiver ekle
+    pc.addTransceiver("video", { direction: "recvonly" });
+
+    pc.ontrack = (event) => {
+      document.getElementById("remoteVideo").srcObject = event.streams[0];
+    };
+
+    // WebRTC SDP Exchange
+    async function connect() {
+      let offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      let res = await fetch("https://server.orbitkidslab.com/op202502/teleop/", {
+        method: "POST",
+        body: JSON.stringify({ sdp: offer.sdp, type: offer.type }),
+        headers: { "Content-Type": "application/json" }
+      });
+
+      let answer = await res.json();
+      await pc.setRemoteDescription(answer);
+    }
+
+    connect();
+
+    // --- Joystick ---
+    const container = document.getElementById("joystick-container");
+    const joystick = document.getElementById("joystick");
+    const maxDist = 70; // max radius from center
+
+    let dragging = false;
+    let startX, startY;
+
+    function onPointerDown(e) {
+      dragging = true;
+      const rect = container.getBoundingClientRect();
+      startX = rect.left + rect.width/2;
+      startY = rect.top + rect.height/2;
+      moveJoystick(e);
+    }
+
+    function onPointerMove(e) {
+      if (!dragging) return;
+      moveJoystick(e);
+    }
+
+    function onPointerUp(e) {
+      dragging = false;
+      joystick.style.transform = `translate(0px,0px)`;
+      sendCmdVel(0,0); // stop robot
+    }
+
+    function moveJoystick(e) {
+      const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+      const clientY = e.clientY || (e.touches && e.touches[0].clientY);
+
+      let dx = clientX - startX;
+      let dy = clientY - startY;
+
+      const dist = Math.sqrt(dx*dx + dy*dy);
+      if (dist > maxDist) {
+        dx = dx / dist * maxDist;
+        dy = dy / dist * maxDist;
+      }
+
+      joystick.style.transform = `translate(${dx}px, ${dy}px)`;
+
+      // Normalize to -1 .. 1
+      const linX = -dy / maxDist * 0.5;  // forward/back
+      const angZ = -dx / maxDist * 0.8;  // left/right
+
+      sendCmdVel(linX, angZ);
+    }
+
+    container.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+  </script>
+</body>
+</html>
